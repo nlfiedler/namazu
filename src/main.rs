@@ -26,6 +26,10 @@ static ASSETS_PATH: LazyLock<PathBuf> = LazyLock::new(|| {
     PathBuf::from(path)
 });
 
+// Assets are never overwritten, so they and the images derived from them can be
+// cached for a year. Do not send this with errors or placeholder redirects.
+const CACHE_CONTROL_VALUE: &str = "public, max-age=31536000";
+
 fn has_control_chars(s: &str) -> bool {
     s.chars().any(|c| c.is_control())
 }
@@ -482,11 +486,11 @@ async fn get_asset(
                         .set_content_disposition(header::ContentDisposition::attachment(filename))
                         .customize()
                         .insert_header(("X-Download-Options", "noopen"))
-                        .insert_header(("Cache-Control", "public, max-age=31536000"))
+                        .insert_header((header::CACHE_CONTROL, CACHE_CONTROL_VALUE))
                 } else {
                     named_file
                         .customize()
-                        .insert_header(("Cache-Control", "public, max-age=31536000"))
+                        .insert_header((header::CACHE_CONTROL, CACHE_CONTROL_VALUE))
                 };
                 Ok(Either::Left(responder))
             }
@@ -529,6 +533,7 @@ async fn get_thumbnail(req: HttpRequest) -> actix_web::Result<HttpResponse> {
                     .content_type("image/jpeg")
                     .append_header((header::CONTENT_LENGTH, data.len() as u64))
                     .append_header((header::ETAG, etag))
+                    .append_header((header::CACHE_CONTROL, CACHE_CONTROL_VALUE))
                     .body(data)),
                 Err(e) => {
                     let is_not_found = e
@@ -549,7 +554,11 @@ async fn get_thumbnail(req: HttpRequest) -> actix_web::Result<HttpResponse> {
             Ok(HttpResponse::BadRequest().finish())
         }
     } else {
-        Ok(HttpResponse::NotModified().finish())
+        // repeat the caching headers so the client renews its stored copy
+        Ok(HttpResponse::NotModified()
+            .append_header((header::ETAG, etag))
+            .append_header((header::CACHE_CONTROL, CACHE_CONTROL_VALUE))
+            .finish())
     }
 }
 
@@ -584,6 +593,7 @@ async fn get_preview(
                     .content_type("image/jpeg")
                     .append_header((header::CONTENT_LENGTH, data.len() as u64))
                     .append_header((header::ETAG, etag))
+                    .append_header((header::CACHE_CONTROL, CACHE_CONTROL_VALUE))
                     .body(data)),
                 Err(e) => {
                     let is_not_found = e
@@ -603,7 +613,11 @@ async fn get_preview(
             Ok(HttpResponse::BadRequest().finish())
         }
     } else {
-        Ok(HttpResponse::NotModified().finish())
+        // repeat the caching headers so the client renews its stored copy
+        Ok(HttpResponse::NotModified()
+            .append_header((header::ETAG, etag))
+            .append_header((header::CACHE_CONTROL, CACHE_CONTROL_VALUE))
+            .finish())
     }
 }
 
@@ -928,6 +942,10 @@ mod async_tests {
         assert_eq!(resp.status().as_u16(), actix_web::http::StatusCode::OK);
         let ctype = resp.headers().get(header::CONTENT_TYPE).unwrap();
         assert_eq!(ctype, "image/jpeg");
+        assert_eq!(
+            resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "public, max-age=31536000"
+        );
         let dispostion = resp.headers().get(header::CONTENT_DISPOSITION).unwrap();
         assert_eq!(dispostion, "inline; filename=\"f1t.jpg\"");
 
@@ -941,6 +959,10 @@ mod async_tests {
         assert_eq!(
             resp.status().as_u16(),
             actix_web::http::StatusCode::NOT_MODIFIED
+        );
+        assert_eq!(
+            resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "public, max-age=31536000"
         );
     }
 
@@ -956,6 +978,10 @@ mod async_tests {
         assert_eq!(resp.status().as_u16(), actix_web::http::StatusCode::OK);
         let ctype = resp.headers().get(header::CONTENT_TYPE).unwrap();
         assert_eq!(ctype, "image/jpeg");
+        assert_eq!(
+            resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "public, max-age=31536000"
+        );
         let dispostion = resp.headers().get(header::CONTENT_DISPOSITION).unwrap();
         assert_eq!(dispostion, "attachment; filename=\"f1t.jpg\"");
     }
@@ -1024,7 +1050,8 @@ mod async_tests {
         assert_eq!(
             resp.status().as_u16(),
             actix_web::http::StatusCode::NOT_FOUND
-        )
+        );
+        assert!(resp.headers().get(header::CACHE_CONTROL).is_none());
     }
 
     #[actix_web::test]
@@ -1042,6 +1069,7 @@ mod async_tests {
             resp.headers().get(header::LOCATION).unwrap(),
             "/public/placeholder.svg"
         );
+        assert!(resp.headers().get(header::CACHE_CONTROL).is_none());
     }
 
     #[actix_web::test]
@@ -1079,11 +1107,15 @@ mod async_tests {
         assert_eq!(resp.status().as_u16(), actix_web::http::StatusCode::OK);
         let ctype = resp.headers().get(header::CONTENT_TYPE).unwrap();
         assert_eq!(ctype, "image/jpeg");
+        assert_eq!(
+            resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "public, max-age=31536000"
+        );
 
         // retrieve a second time with the same ETag to get a 304 response
         let etag = resp.headers().get(header::ETAG).unwrap();
         let req = test::TestRequest::with_uri(uri)
-            .insert_header(("If-None-Match", etag))
+            .insert_header(("If-None-Match", etag.clone()))
             .to_request();
         let resp = test::call_service(&app, req).await;
         assert!(resp.status().is_redirection());
@@ -1091,6 +1123,11 @@ mod async_tests {
             resp.status().as_u16(),
             actix_web::http::StatusCode::NOT_MODIFIED
         );
+        assert_eq!(
+            resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "public, max-age=31536000"
+        );
+        assert_eq!(resp.headers().get(header::ETAG).unwrap(), etag);
     }
 
     #[actix_web::test]
@@ -1144,7 +1181,8 @@ mod async_tests {
         assert_eq!(
             resp.status().as_u16(),
             actix_web::http::StatusCode::NOT_FOUND
-        )
+        );
+        assert!(resp.headers().get(header::CACHE_CONTROL).is_none());
     }
 
     #[actix_web::test]
@@ -1160,6 +1198,7 @@ mod async_tests {
             resp.headers().get(header::LOCATION).unwrap(),
             "/public/placeholder.svg"
         );
+        assert!(resp.headers().get(header::CACHE_CONTROL).is_none());
     }
 
     #[actix_web::test]
@@ -1174,6 +1213,10 @@ mod async_tests {
         assert_eq!(resp.status().as_u16(), actix_web::http::StatusCode::OK);
         let ctype = resp.headers().get(header::CONTENT_TYPE).unwrap();
         assert_eq!(ctype, "image/jpeg");
+        assert_eq!(
+            resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "public, max-age=31536000"
+        );
         let etag = resp.headers().get(header::ETAG).unwrap().clone();
         // verify the displayed height matches the requested size
         let body = test::read_body(resp).await;
@@ -1186,7 +1229,7 @@ mod async_tests {
 
         // retrieve a second time with the same ETag to get a 304 response
         let req = test::TestRequest::with_uri(uri)
-            .insert_header(("If-None-Match", etag))
+            .insert_header(("If-None-Match", etag.clone()))
             .to_request();
         let resp = test::call_service(&app, req).await;
         assert!(resp.status().is_redirection());
@@ -1194,6 +1237,11 @@ mod async_tests {
             resp.status().as_u16(),
             actix_web::http::StatusCode::NOT_MODIFIED
         );
+        assert_eq!(
+            resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "public, max-age=31536000"
+        );
+        assert_eq!(resp.headers().get(header::ETAG).unwrap(), etag);
     }
 
     #[actix_web::test]
