@@ -5,6 +5,10 @@
 //! (existing files are still verified; missing files emit warnings instead of
 //! failing the build) — intended for offline development, sandboxed CI, and
 //! Docker builds that pre-stage `models/` by other means.
+//!
+//! Only problems are reported via `cargo:warning`, because Cargo replays those
+//! on every build even when this script does not run. Routine progress goes to
+//! plain stdout, visible with `cargo build -vv`.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -58,6 +62,8 @@ fn run() -> Result<(), String> {
     }
 
     for entry in &manifest.files {
+        // Rerun if a model file is deleted or modified.
+        println!("cargo:rerun-if-changed={MODELS_DIR}/{}", entry.name);
         process_entry(entry, &models_dir, skip_fetch)?;
     }
 
@@ -70,7 +76,7 @@ fn process_entry(entry: &FileEntry, models_dir: &Path, skip_fetch: bool) -> Resu
     if dest.exists() {
         match verify(&dest, &entry.sha256, entry.bytes) {
             Ok(()) => {
-                println!("cargo:warning={}: ok ({} bytes)", entry.name, entry.bytes);
+                println!("{}: ok ({} bytes)", entry.name, entry.bytes);
                 return Ok(());
             }
             Err(why) => {
@@ -98,10 +104,7 @@ fn process_entry(entry: &FileEntry, models_dir: &Path, skip_fetch: bool) -> Resu
         let _ = fs::remove_file(&dest);
         format!("{}: downloaded file failed verification: {why}", entry.name)
     })?;
-    println!(
-        "cargo:warning={}: downloaded ({} bytes)",
-        entry.name, entry.bytes
-    );
+    println!("{}: downloaded ({} bytes)", entry.name, entry.bytes);
     Ok(())
 }
 
@@ -138,7 +141,7 @@ fn download(entry: &FileEntry, dest: &Path) -> Result<(), String> {
     // Best-effort cleanup of any prior tmp file.
     let _ = fs::remove_file(&tmp);
 
-    println!("cargo:warning={}: fetching {}", entry.name, entry.url);
+    println!("{}: fetching {}", entry.name, entry.url);
     let resp = ureq::get(&entry.url)
         .call()
         .map_err(|e| format!("{}: GET {} failed: {e}", entry.name, entry.url))?;
