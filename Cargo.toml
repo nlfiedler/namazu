@@ -13,7 +13,6 @@ exclude = ["healthcheck"]
 
 [dependencies]
 actix-files = "0.6.9"
-actix-multipart = "0.7.2"
 actix-web = "4.12.1"
 anyhow = "1.0.100"
 base64 = "0.22.1"
